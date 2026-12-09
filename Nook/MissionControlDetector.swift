@@ -33,14 +33,13 @@ final class MissionControlDetector {
     private var pollTimer: DispatchSourceTimer?
     private let dockApp: AXUIElement
     private let tracker: any SpaceTrackerProtocol
-    private var lastEmittedHash: Int = 0
+    private var lastEmittedHash: Int?
 
     init(tracker: any SpaceTrackerProtocol) {
         self.tracker = tracker
         if let dock = NSWorkspace.shared.runningApplications
                 .first(where: { $0.bundleIdentifier == "com.apple.dock" }) {
             dockApp = AXUIElementCreateApplication(dock.processIdentifier)
-            startPolling()
         } else {
             dockApp = AXUIElementCreateApplication(0)
         }
@@ -50,7 +49,7 @@ final class MissionControlDetector {
 
     // MARK: - Polling
 
-    private func startPolling() {
+    func startPolling() {
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + .milliseconds(200), repeating: .milliseconds(100))
         timer.setEventHandler { [weak self] in self?.poll() }
@@ -60,24 +59,24 @@ final class MissionControlDetector {
 
     private func poll() {
         guard let mc = mcGroupElement() else {
-            if snapshotSubject.value != nil {
-                snapshotSubject.send(nil)
-                lastEmittedHash = 0
-            }
+            publishIfChanged(nil)
             return
         }
 
         let snapshot = buildSnapshot(mc: mc)
-        let h = hash(of: snapshot)
-        guard h != lastEmittedHash else { return }
-        lastEmittedHash = h
-
-        if ProcessInfo.processInfo.environment["NOOK_AX_DUMP"] != nil {
+        if publishIfChanged(snapshot), ProcessInfo.processInfo.environment["NOOK_AX_DUMP"] != nil {
             let stages = snapshot.displays.map { "\($0.stage)" }.joined(separator: ",")
             dumpAXTree(mc, depth: 0, label: "[NOOK_AX_DUMP stage=\(stages)]")
         }
+    }
 
+    @discardableResult
+    func publishIfChanged(_ snapshot: MCSnapshot?) -> Bool {
+        let signature = snapshot.map(hash(of:))
+        guard signature != lastEmittedHash else { return false }
+        lastEmittedHash = signature
         snapshotSubject.send(snapshot)
+        return true
     }
 
     // MARK: - Snapshot building

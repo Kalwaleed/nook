@@ -31,3 +31,25 @@ targets:
         CODE_SIGN_IDENTITY: ""
         CODE_SIGNING_REQUIRED: NO
         CODE_SIGNING_ALLOWED: NO
+
+  MissionControlTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - MissionControlTests
+      - Nook/MissionControlDetector.swift
+      - Nook/MissionControlLabelController.swift
+      - Nook/ActiveSpaceHeading.swift
+    dependencies:
+      - package: NookKit
+    settings:
+      GENERATE_INFOPLIST_FILE: YES
+
+schemes:
+  Nook:
+    build:
+      targets:
+        Nook: all
+    test:
+      targets:
+        - MissionControlTests

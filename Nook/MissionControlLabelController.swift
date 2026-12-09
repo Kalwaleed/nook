@@ -6,7 +6,8 @@ import NookKit
 final class MissionControlLabelController {
     private let detector: MissionControlDetector
     private let store: SpaceStore
-    private var headings: [UInt32: ActiveSpaceHeading] = [:]
+    private(set) var headings: [UInt32: ActiveSpaceHeading] = [:]
+    private let resolveScreen: (UInt32, Int) -> NSScreen?
     private let renameController: RenameController
 
     // One overlay window per CGDirectDisplayID
@@ -15,10 +16,18 @@ final class MissionControlLabelController {
     // Cached on each MC open so per-snapshot updates stay synchronous (10 Hz).
     private var mappings: [String: String] = [:]
 
-    init(store: SpaceStore, tracker: any SpaceTrackerProtocol, renameController: RenameController) {
+    convenience init(store: SpaceStore, tracker: any SpaceTrackerProtocol, renameController: RenameController) {
+        let detector = MissionControlDetector(tracker: tracker)
+        self.init(store: store, detector: detector, renameController: renameController)
+        detector.startPolling()
+    }
+
+    init(store: SpaceStore, detector: MissionControlDetector, renameController: RenameController,
+         resolveScreen: @escaping (UInt32, Int) -> NSScreen? = screen(forDisplayID:fallbackIndex:)) {
         self.store = store
         self.renameController = renameController
-        self.detector = MissionControlDetector(tracker: tracker)
+        self.detector = detector
+        self.resolveScreen = resolveScreen
         renameController.didCommit = { [weak self] in self?.refreshMappings() }
 
         refreshMappings()  // warm cache so labels show custom names on first frame
@@ -57,7 +66,7 @@ final class MissionControlLabelController {
             headings.removeValue(forKey: id)?.close()
         }
         for (idx, entry) in snapshot.displays.enumerated() {
-            guard let scr = screen(forDisplayID: entry.displayID, fallbackIndex: idx) else { continue }
+            guard let scr = resolveScreen(entry.displayID, idx) else { continue }
             let specs = labelSpecs(for: entry)
 
             if let existing = overlays[entry.displayID] {
