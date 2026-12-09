@@ -6,7 +6,7 @@ import NookKit
 final class MissionControlLabelController {
     private let detector: MissionControlDetector
     private let store: SpaceStore
-    private let tracker: any SpaceTrackerProtocol
+    private var headings: [UInt32: ActiveSpaceHeading] = [:]
     private let renameController: RenameController
 
     // One overlay window per CGDirectDisplayID
@@ -17,9 +17,9 @@ final class MissionControlLabelController {
 
     init(store: SpaceStore, tracker: any SpaceTrackerProtocol, renameController: RenameController) {
         self.store = store
-        self.tracker = tracker
         self.renameController = renameController
         self.detector = MissionControlDetector(tracker: tracker)
+        renameController.didCommit = { [weak self] in self?.refreshMappings() }
 
         refreshMappings()  // warm cache so labels show custom names on first frame
 
@@ -51,9 +51,14 @@ final class MissionControlLabelController {
     }
 
     private func apply(snapshot: MCSnapshot) {
+        let displays = Set(snapshot.displays.map(\.displayID))
+        for id in overlays.keys.filter({ !displays.contains($0) }) {
+            overlays.removeValue(forKey: id)?.close()
+            headings.removeValue(forKey: id)?.close()
+        }
         for (idx, entry) in snapshot.displays.enumerated() {
             guard let scr = screen(forDisplayID: entry.displayID, fallbackIndex: idx) else { continue }
-            let specs = labelSpecs(for: entry, displayIndex: idx)
+            let specs = labelSpecs(for: entry)
 
             if let existing = overlays[entry.displayID] {
                 existing.update(labels: specs, screen: scr, stage: entry.stage)
@@ -64,11 +69,23 @@ final class MissionControlLabelController {
                 overlays[entry.displayID] = wc
                 wc.showWindow(nil)
             }
+            if let index = entry.spaces.firstIndex(where: \.isActive) {
+                let uuid = entry.spaces[index].uuid
+                var title = indexedDisplayName(for: uuid, in: entry.spaces.map { ($0.uuid, mappings[$0.uuid]) })
+                if mappings[uuid] == nil, entry.thumbnails.indices.contains(index) {
+                    title = entry.thumbnails[index].axTitle
+                }
+                let heading = headings[entry.displayID] ?? ActiveSpaceHeading(renameController: renameController)
+                headings[entry.displayID] = heading
+                heading.show(uuid: uuid, title: title, savedName: mappings[uuid], on: scr)
+            } else {
+                headings.removeValue(forKey: entry.displayID)?.close()
+            }
         }
     }
 
-    private func labelSpecs(for entry: MCSnapshot.DisplayEntry, displayIndex: Int) -> [LabelSpec] {
-        let displaySpaces = tracker.spaces(for: UInt32(displayIndex))
+    private func labelSpecs(for entry: MCSnapshot.DisplayEntry) -> [LabelSpec] {
+        let displaySpaces = entry.spaces
         return entry.thumbnails.enumerated().map { i, thumb in
             let uuid = i < displaySpaces.count ? displaySpaces[i].uuid : nil
             let text = uuid.flatMap { mappings[$0] } ?? thumb.axTitle
@@ -77,6 +94,8 @@ final class MissionControlLabelController {
     }
 
     private func hideLabels() {
+        headings.values.forEach { $0.close() }
+        headings.removeAll()
         overlays.values.forEach { $0.close() }
         overlays.removeAll()
         mappings = [:]

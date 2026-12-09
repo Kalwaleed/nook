@@ -24,24 +24,33 @@ _Avoid_: Overlay (implementation term), badge, tag
 The Space currently displayed on a given screen.
 _Avoid_: Current space, focused space, selected space
 
+**Active Space heading**:
+The name of a screen's Active Space, shown as crisp text in a compact, translucent frosted-glass panel with a little padding around the name. The heading stays centered on that screen from the moment Mission Control opens until it closes and updates in place as the user swipes between Spaces.
+
 **Collision**:
 The state where two or more Spaces share the same Name.
 _Avoid_: Conflict, duplicate
 
 **Indexed Name**:
-The display string shown in the Nook Bar during a Collision — the Name followed by a sequential number (e.g. "Coding 1", "Coding 2"). Used only when a Collision exists; otherwise the plain Name is shown.
+The Name followed by a sequential number during a Collision (for example, "Coding 1" and "Coding 2").
 _Avoid_: Qualified name, disambiguated name, labeled name
 
 ## Relationships
 
 - A **Space** has zero or one **Name**
+- Clicking the **Active Space heading** opens its **Name** for editing.
+- For an unnamed **Space**, the **Active Space heading** shows the same "Desktop N" as its Mission Control thumbnail. Clicking it lets the user enter a **Name**.
+- After a swipe ends, the **Active Space heading** remains available to click until Mission Control closes.
 - A **Collision** occurs when two or more **Spaces** share the same **Name**
-- During a **Collision**, the **Nook Bar** shows an **Indexed Name** instead of the plain **Name**
+- During a **Collision**, the **Nook Bar** and **Active Space heading** show the **Indexed Name**. Clicking the heading opens the saved **Name** for editing, without the display number.
 
 ## Example dialogue
 
 > **Dev:** "When does the Nook Bar show an Indexed Name?"
 > **Domain expert:** "Only during a Collision — if two Spaces are both named 'Coding', they become 'Coding 1' and 'Coding 2'. A Space with a unique Name always shows just the Name."
+
+> **Dev:** "I click Email, type Inbox, then swipe away or close Mission Control. What name will I see when I come back?"
+> **Domain expert:** "Email. Return saves the edit. Escape, swiping away, or closing Mission Control discards the unfinished edit."
 
 ## Flagged ambiguities
 

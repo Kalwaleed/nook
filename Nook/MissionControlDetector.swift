@@ -13,6 +13,7 @@ struct MCSnapshot {
     enum Stage { case strip, expanded, unknown }
     struct DisplayEntry {
         let displayID: UInt32
+        let spaces: [SpaceInfo]
         let thumbnails: [SpaceThumbnail]
         let stage: Stage
         let synthesized: Bool  // true when frames came from strip-layout fallback, not AX
@@ -83,17 +84,24 @@ final class MissionControlDetector {
 
     private func buildSnapshot(mc: AXUIElement) -> MCSnapshot {
         let displayNodes = axChildren(mc).filter { axString($0, "AXIdentifier") == "mc.display" }
-        let entries: [MCSnapshot.DisplayEntry] = displayNodes.enumerated().map { idx, node in
-            let displayID = (axRawValue(node, "AXDisplayID") as? NSNumber)?.uint32Value ?? 0
+        let allSpaces = tracker.allSpaces()
+        let entries: [MCSnapshot.DisplayEntry] = displayNodes.enumerated().compactMap { idx, node in
+            let axID = (axRawValue(node, "AXDisplayID") as? NSNumber)?.uint32Value ?? 0
+            guard let screen = screen(forDisplayID: axID, fallbackIndex: idx),
+                  let displayID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 else { return nil }
+            let identifier = CGDisplayCreateUUIDFromDisplayID(displayID).map { CFUUIDCreateString(nil, $0.takeRetainedValue()) as String }
+            var spaces = allSpaces.filter { $0.displayIdentifier != nil && $0.displayIdentifier == identifier }
+            if spaces.isEmpty {
+                spaces = allSpaces.filter { $0.displayID == UInt32(idx) }
+            }
             let thumbs = thumbnails(underDisplayNode: node)
             if !thumbs.isEmpty {
-                let stage = classifyStage(thumbs: thumbs, screen: screen(forDisplayID: displayID, fallbackIndex: idx))
-                return .init(displayID: displayID, thumbnails: thumbs, stage: stage, synthesized: false)
+                let stage = classifyStage(thumbs: thumbs, screen: screen)
+                return .init(displayID: displayID, spaces: spaces, thumbnails: thumbs, stage: stage, synthesized: false)
             }
             // Stage 1 fallback: AX tree has no usable thumbnails yet — synthesize a top strip.
-            let synth = synthesizeStrip(displayIndex: UInt32(idx),
-                                        screen: screen(forDisplayID: displayID, fallbackIndex: idx))
-            return .init(displayID: displayID, thumbnails: synth, stage: .strip, synthesized: true)
+            let synth = synthesizeStrip(spaces: spaces, screen: screen)
+            return .init(displayID: displayID, spaces: spaces, thumbnails: synth, stage: .strip, synthesized: true)
         }
         return MCSnapshot(displays: entries)
     }
@@ -106,9 +114,8 @@ final class MissionControlDetector {
         return first.frame.minY < 0 ? .strip : .expanded
     }
 
-    private func synthesizeStrip(displayIndex: UInt32, screen: NSScreen?) -> [SpaceThumbnail] {
-        let spaces = tracker.spaces(for: displayIndex)
-        guard !spaces.isEmpty, let screen else { return [] }
+    private func synthesizeStrip(spaces: [SpaceInfo], screen: NSScreen) -> [SpaceThumbnail] {
+        guard !spaces.isEmpty else { return [] }
         let n = CGFloat(spaces.count)
         let screenW = screen.frame.width
         let stripHeight: CGFloat = 90
@@ -132,6 +139,10 @@ final class MissionControlDetector {
         var hasher = Hasher()
         for d in snapshot.displays {
             hasher.combine(d.displayID)
+            for space in d.spaces {
+                hasher.combine(space.uuid)
+                hasher.combine(space.isActive)
+            }
             hasher.combine(d.synthesized)
             for t in d.thumbnails {
                 hasher.combine(t.axTitle)
