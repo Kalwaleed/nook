@@ -4,6 +4,45 @@ import XCTest
 
 final class ActiveSpaceHeadingTests: XCTestCase {
     @MainActor
+    func testChangingMenuBarOwnerSelectsThatDisplaysActiveDesktop() {
+        let spaces = [
+            SpaceInfo(uuid: "a", displayID: 0, isActive: true, displayIdentifier: "left"),
+            SpaceInfo(uuid: "b", displayID: 1, isActive: false, displayIdentifier: "right"),
+            SpaceInfo(uuid: "c", displayID: 1, isActive: true, displayIdentifier: "right")
+        ]
+        let names = ["a": "Coding", "b": "Music", "c": "Music"]
+        XCTAssertEqual(StatusBarController.title(for: "left", spaces: spaces, names: names), "Coding")
+        XCTAssertEqual(StatusBarController.title(for: "right", spaces: spaces, names: names), "Music 2")
+        XCTAssertNil(StatusBarController.title(for: "missing", spaces: spaces, names: names))
+        XCTAssertEqual(StatusBarController.title(for: "right", spaces: [spaces[0]], names: names), "Coding")
+    }
+
+    func testSecondaryMonitorThumbnailAndLabelUseDisplayLocalCoordinates() {
+        let thumbnail = SpaceThumbnail(axTitle: "Desktop 2",
+            frame: CGRect(x: 2900, y: 55, width: 120, height: 24),
+            labelFrame: CGRect(x: 2910, y: 100, width: 100, height: 18))
+        let local = thumbnail.relative(to: CGPoint(x: 2560, y: 67))
+        XCTAssertEqual(local.frame, CGRect(x: 340, y: -12, width: 120, height: 24))
+        XCTAssertEqual(local.labelFrame, CGRect(x: 350, y: 33, width: 100, height: 18))
+    }
+
+    @MainActor
+    func testOverlayCoversSecondaryScreen() async throws {
+        guard let screen = NSScreen.screens.dropFirst().first else {
+            throw XCTSkip("Requires a secondary display")
+        }
+        let session = try await Session(names: ["a": "Work"], screen: screen)
+        defer { session.finish() }
+        session.show(active: "a")
+        try await session.waitForTitle("Work", display: 1)
+        let overlays = NSApp.windows.filter {
+            $0.contentView.map { String(describing: type(of: $0)) == "MCOverlayContentView" } == true
+        }
+        XCTAssertFalse(overlays.isEmpty)
+        for window in overlays { XCTAssertEqual(window.frame, screen.frame) }
+    }
+
+    @MainActor
     func testSwipeWithUnchangedThumbnailsUpdatesOnlyTheAffectedHeading() async throws {
         let session = try await Session(names: ["a": "Coding", "b": "Email", "c": "Music"])
         defer { session.finish() }
@@ -76,9 +115,9 @@ private final class Session {
     private let suite = "Nook.HeadingTests." + UUID().uuidString
     private let defaults: UserDefaults
 
-    init(names: [String: String]) async throws {
+    init(names: [String: String], screen target: NSScreen? = nil) async throws {
         _ = NSApplication.shared
-        let screen = try XCTUnwrap(NSScreen.screens.first)
+        let screen = try XCTUnwrap(target ?? NSScreen.screens.first)
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         store = SpaceStore(defaults: defaults)
         for (uuid, name) in names { await store.setName(name, for: uuid) }

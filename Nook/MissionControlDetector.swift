@@ -7,6 +7,12 @@ struct SpaceThumbnail {
     let axTitle: String  // "Desktop N" from AX
     let frame: CGRect    // display-local Quartz coords: origin top-left, y increases down
     let labelFrame: CGRect?  // if AX exposes the on-screen text label as a sub-element
+
+    func relative(to origin: CGPoint) -> Self {
+        Self(axTitle: axTitle,
+             frame: frame.offsetBy(dx: -origin.x, dy: -origin.y),
+             labelFrame: labelFrame?.offsetBy(dx: -origin.x, dy: -origin.y))
+    }
 }
 
 struct MCSnapshot {
@@ -93,7 +99,8 @@ final class MissionControlDetector {
             if spaces.isEmpty {
                 spaces = allSpaces.filter { $0.displayID == UInt32(idx) }
             }
-            let thumbs = thumbnails(underDisplayNode: node)
+            let origin = CGDisplayBounds(displayID).origin
+            let thumbs = thumbnails(underDisplayNode: node).map { $0.relative(to: origin) }
             if !thumbs.isEmpty {
                 let stage = classifyStage(thumbs: thumbs, screen: screen)
                 return .init(displayID: displayID, spaces: spaces, thumbnails: thumbs, stage: stage, synthesized: false)
@@ -143,8 +150,10 @@ final class MissionControlDetector {
                 hasher.combine(space.isActive)
             }
             hasher.combine(d.synthesized)
+            hasher.combine(d.stage)
             for t in d.thumbnails {
                 hasher.combine(t.axTitle)
+                hasher.combine(t.labelFrame?.integral)
                 let r = t.frame.integral
                 hasher.combine(Int(r.minX))
                 hasher.combine(Int(r.minY))

@@ -135,7 +135,7 @@ fileprivate final class MCOverlayWindowController: NSWindowController {
 
     init(screen: NSScreen, labels: [LabelSpec], stage: MCSnapshot.Stage, onRename: @escaping RenameCallback) {
         let win = NSWindow(
-            contentRect: screen.frame,
+            contentRect: CGRect(origin: .zero, size: screen.frame.size),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false,
@@ -147,7 +147,7 @@ fileprivate final class MCOverlayWindowController: NSWindowController {
         win.ignoresMouseEvents = false  // custom hitTest in content view gates this
         win.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
 
-        self.contentLayer = MCOverlayContentView(frame: screen.frame)
+        self.contentLayer = MCOverlayContentView(frame: CGRect(origin: .zero, size: screen.frame.size))
         win.contentView = contentLayer
         self.onRename = onRename
         super.init(window: win)
@@ -158,6 +158,7 @@ fileprivate final class MCOverlayWindowController: NSWindowController {
     required init?(coder: NSCoder) { nil }
 
     func update(labels: [LabelSpec], screen: NSScreen, stage: MCSnapshot.Stage) {
+        if window?.frame != screen.frame { window?.setFrame(screen.frame, display: false) }
         contentLayer.hitTestRects.removeAll(keepingCapacity: true)
 
         // Reuse views when count matches (the common case for stage 1 ↔ stage 2 transitions).
@@ -194,8 +195,6 @@ fileprivate final class MCOverlayWindowController: NSWindowController {
 }
 
 // Converts an AX display-local Quartz rect (y=0 top) to an AppKit window-local rect (y=0 bottom).
-// The overlay window frame equals screen.frame, so x needs no offset for the primary screen;
-// for secondary screens the AX coordinates are also display-local so x starts at 0.
 private func axToWindow(_ axRect: CGRect, screenHeight: CGFloat) -> CGRect {
     CGRect(x: axRect.minX, y: screenHeight - axRect.maxY, width: axRect.width, height: axRect.height)
 }

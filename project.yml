@@ -40,6 +40,7 @@ targets:
       - Nook/MissionControlDetector.swift
       - Nook/MissionControlLabelController.swift
       - Nook/ActiveSpaceHeading.swift
+      - Nook/StatusBarController.swift
     dependencies:
       - package: NookKit
     settings:
