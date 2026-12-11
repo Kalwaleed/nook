@@ -13,6 +13,15 @@ struct SpaceThumbnail {
              frame: frame.offsetBy(dx: -origin.x, dy: -origin.y),
              labelFrame: labelFrame?.offsetBy(dx: -origin.x, dy: -origin.y))
     }
+
+    func alignedInCompactStrip(_ strip: CGRect) -> Self {
+        if let labelFrame, !labelFrame.isEmpty, strip.contains(labelFrame) { return self }
+        // Dock places the compact AX buttons above the screen. Their x and size
+        // match the visible buttons, which are centered vertically in the Spaces bar.
+        let visible = CGRect(x: frame.minX, y: strip.midY - frame.height / 2,
+                             width: frame.width, height: frame.height)
+        return Self(axTitle: axTitle, frame: frame, labelFrame: visible)
+    }
 }
 
 struct MCSnapshot {
@@ -100,9 +109,14 @@ final class MissionControlDetector {
                 spaces = allSpaces.filter { $0.displayID == UInt32(idx) }
             }
             let origin = CGDisplayBounds(displayID).origin
-            let thumbs = thumbnails(underDisplayNode: node).map { $0.relative(to: origin) }
+            let group = axChildren(node).first { axString($0, "AXIdentifier") == "mc.spaces" }
+            let strip = group.flatMap(axFrameValue)?.offsetBy(dx: -origin.x, dy: -origin.y)
+            var thumbs = group.map(thumbnails(in:))?.map { $0.relative(to: origin) } ?? []
             if !thumbs.isEmpty {
                 let stage = classifyStage(thumbs: thumbs, screen: screen)
+                if stage == .strip, let strip, !strip.isEmpty {
+                    thumbs = thumbs.map { $0.alignedInCompactStrip(strip) }
+                }
                 return .init(displayID: displayID, spaces: spaces, thumbnails: thumbs, stage: stage, synthesized: false)
             }
             // Stage 1 fallback: AX tree has no usable thumbnails yet — synthesize a top strip.
@@ -170,9 +184,8 @@ final class MissionControlDetector {
         axChildren(dockApp).first { axString($0, "AXIdentifier") == "mc" }
     }
 
-    private func thumbnails(underDisplayNode display: AXUIElement) -> [SpaceThumbnail] {
+    private func thumbnails(in spacesGroup: AXUIElement) -> [SpaceThumbnail] {
         guard
-            let spacesGroup = axChildren(display).first(where: { axString($0, "AXIdentifier") == "mc.spaces" }),
             let spacesList  = axChildren(spacesGroup).first(where: { axString($0, "AXIdentifier") == "mc.spaces.list" })
         else { return [] }
 

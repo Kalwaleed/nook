@@ -202,15 +202,13 @@ private func axToWindow(_ axRect: CGRect, screenHeight: CGFloat) -> CGRect {
 // In stage 2 (expanded thumbnails) the AX button frame is in display-local screen
 // coords and we can position the label flush under it. In stage 1 (the trackpad-swipe
 // strip) AX reports button frames in a coord space that's offset above the visible
-// display — converting via screenHeight puts the label off-screen. Pin those to the
-// menubar-relative position macOS actually renders the native "Desktop N" labels at.
+// display. When the Dock omits the bar geometry, center the label in a 40-point strip.
 private func labelRect(for thumbnailWindow: CGRect, stage: MCSnapshot.Stage, screen: NSScreen) -> CGRect {
     let h: CGFloat = 22
     if stage == .strip {
-        let menubarH = max(screen.frame.maxY - screen.visibleFrame.maxY, 24)
         let w: CGFloat = max(thumbnailWindow.width, 60)
         let x = thumbnailWindow.midX - w / 2
-        let y = screen.frame.height - menubarH - h - 8
+        let y = screen.frame.height - 20 - h / 2
         return CGRect(x: x, y: y, width: w, height: h)
     }
     let w: CGFloat = thumbnailWindow.width

@@ -3,6 +3,15 @@ import NookKit
 import XCTest
 
 final class ActiveSpaceHeadingTests: XCTestCase {
+    func testCompactLabelCoversNativeRowOnOffsetDisplay() {
+        let origin = CGPoint(x: 2560, y: 67)
+        let thumbnail = SpaceThumbnail(axTitle: "Desktop 5",
+            frame: CGRect(x: 3706.5, y: 35, width: 68, height: 24), labelFrame: nil)
+        let strip = CGRect(x: 0, y: 0, width: 2560, height: 40)
+        let local = thumbnail.relative(to: origin).alignedInCompactStrip(strip)
+        XCTAssertEqual(local.labelFrame, CGRect(x: 1146.5, y: 8, width: 68, height: 24))
+    }
+
     @MainActor
     func testChangingMenuBarOwnerSelectsThatDisplaysActiveDesktop() {
         let spaces = [
