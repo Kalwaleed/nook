@@ -40,10 +40,10 @@ final class ActiveSpaceHeadingTests: XCTestCase {
         guard let screen = NSScreen.screens.dropFirst().first else {
             throw XCTSkip("Requires a secondary display")
         }
-        let session = try await Session(names: ["a": "Work"], screen: screen)
+        let session = try await Session(names: ["a": "Planning"], screen: screen)
         defer { session.finish() }
-        session.show(active: "a")
-        try await session.waitForTitle("Work", display: 1)
+        session.show(active: "a", compact: true)
+        try await session.waitForTitle("Planning", display: 1)
         let overlays = NSApp.windows.filter {
             $0.contentView.map { String(describing: type(of: $0)) == "MCOverlayContentView" } == true
         }
@@ -58,6 +58,11 @@ final class ActiveSpaceHeadingTests: XCTestCase {
             XCTAssertEqual(text.alignment, .center)
             XCTAssertEqual(text.frame.midX, box.bounds.midX, accuracy: 0.5)
             XCTAssertEqual(text.frame.midY, box.bounds.midY, accuracy: 0.5)
+            if text.stringValue == "Planning" {
+                XCTAssertGreaterThanOrEqual(text.bounds.width, text.intrinsicContentSize.width)
+                let next = try XCTUnwrap(content.subviews.dropFirst().first)
+                XCTAssertLessThan(box.frame.maxX, next.frame.minX)
+            }
         }
     }
 
@@ -144,14 +149,15 @@ private final class Session {
             renameController: RenameController(store: store), resolveScreen: { _, _ in screen })
     }
 
-    func show(active: String) {
+    func show(active: String, compact: Bool = false) {
         func display(_ id: UInt32, spaces: [String], active: String) -> MCSnapshot.DisplayEntry {
             let thumbnails = spaces.indices.map { index in
                 SpaceThumbnail(axTitle: "Desktop \(index + 1)",
-                    frame: CGRect(x: index * 100, y: 20, width: 90, height: 60), labelFrame: nil)
+                    frame: CGRect(x: index * 100 + 100, y: 20, width: 90, height: 60),
+                    labelFrame: compact ? CGRect(x: index * 100 + 115, y: 8, width: 60, height: 24) : nil)
             }
             return .init(displayID: id, spaces: spaces.map { SpaceInfo(uuid: $0, displayID: id, isActive: $0 == active) },
-                         thumbnails: thumbnails, stage: .expanded, synthesized: false)
+                         thumbnails: thumbnails, stage: compact ? .strip : .expanded, synthesized: false)
         }
         detector.publishIfChanged(MCSnapshot(displays: [
             display(1, spaces: ["a", "b"], active: active), display(2, spaces: ["c"], active: "c")

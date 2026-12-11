@@ -171,6 +171,7 @@ fileprivate final class MCOverlayWindowController: NSWindowController {
             }
         }
 
+        let centers = labels.map { ($0.axLabelFrame ?? $0.axFrame).midX }
         for (i, spec) in labels.enumerated() {
             let view = labelViews[i]
             let frame: NSRect
@@ -183,13 +184,20 @@ fileprivate final class MCOverlayWindowController: NSWindowController {
                 let localRect = axToWindow(spec.axFrame, screenHeight: screen.frame.height)
                 frame = labelRect(for: localRect, stage: stage, screen: screen)
             }
-            view.frame = frame
+            // Each name can grow up to the midpoint between adjacent desktops.
+            var available = 2 * min(frame.midX, screen.frame.width - frame.midX)
+            for neighbor in [i - 1, i + 1] where centers.indices.contains(neighbor) {
+                available = min(available, abs(centers[neighbor] - frame.midX) - 2)
+            }
+            let preferred = max(frame.width, SpaceLabelView.preferredWidth(for: spec.text))
+            let width = max(0, min(preferred, available))
+            view.frame = frame.insetBy(dx: (frame.width - width) / 2, dy: 0)
             view.setText(spec.text)
             view.onContextClick = { [weak self, weak view] in
                 guard let self, let view, let uuid = spec.uuid, let win = self.window else { return }
                 self.onRename(uuid, view.frame, win)
             }
-            contentLayer.hitTestRects.append(frame)
+            contentLayer.hitTestRects.append(view.frame)
         }
     }
 }
@@ -235,6 +243,14 @@ fileprivate final class MCOverlayContentView: NSView {
 // MARK: - SpaceLabelView
 
 fileprivate final class SpaceLabelView: NSView {
+    private static let labelFont = NSFont.systemFont(ofSize: 18, weight: .medium)
+
+    static func preferredWidth(for name: String) -> CGFloat {
+        let prefix = name.prefix(8)
+        let sample = String(prefix) + String(repeating: "0", count: 8 - prefix.count)
+        let width = (sample as NSString).size(withAttributes: [.font: labelFont]).width
+        return ceil(width) + 8
+    }
     var onContextClick: (() -> Void)?
     private let textField = NSTextField(labelWithString: "")
     private let backdrop = NSVisualEffectView()
@@ -253,7 +269,7 @@ fileprivate final class SpaceLabelView: NSView {
         backdrop.autoresizingMask = [.width, .height]
         addSubview(backdrop)
 
-        textField.font          = .systemFont(ofSize: 18, weight: .medium)
+        textField.font          = Self.labelFont
         textField.textColor     = .white
         textField.drawsBackground = false
         textField.isBezeled     = false
