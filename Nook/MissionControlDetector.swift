@@ -7,12 +7,28 @@ struct SpaceThumbnail {
     let axTitle: String  // "Desktop N" from AX
     let frame: CGRect    // display-local Quartz coords: origin top-left, y increases down
     let labelFrame: CGRect?  // if AX exposes the on-screen text label as a sub-element
+
+    func relative(to origin: CGPoint) -> Self {
+        Self(axTitle: axTitle,
+             frame: frame.offsetBy(dx: -origin.x, dy: -origin.y),
+             labelFrame: labelFrame?.offsetBy(dx: -origin.x, dy: -origin.y))
+    }
+
+    func alignedInCompactStrip(_ strip: CGRect) -> Self {
+        if let labelFrame, !labelFrame.isEmpty, strip.contains(labelFrame) { return self }
+        // Dock places the compact AX buttons above the screen. Their x and size
+        // match the visible buttons, which are centered vertically in the Spaces bar.
+        let visible = CGRect(x: frame.minX, y: strip.midY - frame.height / 2,
+                             width: frame.width, height: frame.height)
+        return Self(axTitle: axTitle, frame: frame, labelFrame: visible)
+    }
 }
 
 struct MCSnapshot {
     enum Stage { case strip, expanded, unknown }
     struct DisplayEntry {
         let displayID: UInt32
+        let spaces: [SpaceInfo]
         let thumbnails: [SpaceThumbnail]
         let stage: Stage
         let synthesized: Bool  // true when frames came from strip-layout fallback, not AX
@@ -32,14 +48,13 @@ final class MissionControlDetector {
     private var pollTimer: DispatchSourceTimer?
     private let dockApp: AXUIElement
     private let tracker: any SpaceTrackerProtocol
-    private var lastEmittedHash: Int = 0
+    private var lastEmittedHash: Int?
 
     init(tracker: any SpaceTrackerProtocol) {
         self.tracker = tracker
         if let dock = NSWorkspace.shared.runningApplications
                 .first(where: { $0.bundleIdentifier == "com.apple.dock" }) {
             dockApp = AXUIElementCreateApplication(dock.processIdentifier)
-            startPolling()
         } else {
             dockApp = AXUIElementCreateApplication(0)
         }
@@ -49,7 +64,7 @@ final class MissionControlDetector {
 
     // MARK: - Polling
 
-    private func startPolling() {
+    func startPolling() {
         let timer = DispatchSource.makeTimerSource(queue: .main)
         timer.schedule(deadline: .now() + .milliseconds(200), repeating: .milliseconds(100))
         timer.setEventHandler { [weak self] in self?.poll() }
@@ -59,41 +74,54 @@ final class MissionControlDetector {
 
     private func poll() {
         guard let mc = mcGroupElement() else {
-            if snapshotSubject.value != nil {
-                snapshotSubject.send(nil)
-                lastEmittedHash = 0
-            }
+            publishIfChanged(nil)
             return
         }
 
         let snapshot = buildSnapshot(mc: mc)
-        let h = hash(of: snapshot)
-        guard h != lastEmittedHash else { return }
-        lastEmittedHash = h
-
-        if ProcessInfo.processInfo.environment["NOOK_AX_DUMP"] != nil {
+        if publishIfChanged(snapshot), ProcessInfo.processInfo.environment["NOOK_AX_DUMP"] != nil {
             let stages = snapshot.displays.map { "\($0.stage)" }.joined(separator: ",")
             dumpAXTree(mc, depth: 0, label: "[NOOK_AX_DUMP stage=\(stages)]")
         }
+    }
 
+    @discardableResult
+    func publishIfChanged(_ snapshot: MCSnapshot?) -> Bool {
+        let signature = snapshot.map(hash(of:))
+        guard signature != lastEmittedHash else { return false }
+        lastEmittedHash = signature
         snapshotSubject.send(snapshot)
+        return true
     }
 
     // MARK: - Snapshot building
 
     private func buildSnapshot(mc: AXUIElement) -> MCSnapshot {
         let displayNodes = axChildren(mc).filter { axString($0, "AXIdentifier") == "mc.display" }
-        let entries: [MCSnapshot.DisplayEntry] = displayNodes.enumerated().map { idx, node in
-            let displayID = (axRawValue(node, "AXDisplayID") as? NSNumber)?.uint32Value ?? 0
-            let thumbs = thumbnails(underDisplayNode: node)
+        let allSpaces = tracker.allSpaces()
+        let entries: [MCSnapshot.DisplayEntry] = displayNodes.enumerated().compactMap { idx, node in
+            let axID = (axRawValue(node, "AXDisplayID") as? NSNumber)?.uint32Value ?? 0
+            guard let screen = screen(forDisplayID: axID, fallbackIndex: idx),
+                  let displayID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? UInt32 else { return nil }
+            let identifier = CGDisplayCreateUUIDFromDisplayID(displayID).map { CFUUIDCreateString(nil, $0.takeRetainedValue()) as String }
+            var spaces = allSpaces.filter { $0.displayIdentifier != nil && $0.displayIdentifier == identifier }
+            if spaces.isEmpty {
+                spaces = allSpaces.filter { $0.displayID == UInt32(idx) }
+            }
+            let origin = CGDisplayBounds(displayID).origin
+            let group = axChildren(node).first { axString($0, "AXIdentifier") == "mc.spaces" }
+            let strip = group.flatMap(axFrameValue)?.offsetBy(dx: -origin.x, dy: -origin.y)
+            var thumbs = group.map(thumbnails(in:))?.map { $0.relative(to: origin) } ?? []
             if !thumbs.isEmpty {
-                let stage = classifyStage(thumbs: thumbs, screen: screen(forDisplayID: displayID, fallbackIndex: idx))
-                return .init(displayID: displayID, thumbnails: thumbs, stage: stage, synthesized: false)
+                let stage = classifyStage(thumbs: thumbs, screen: screen)
+                if stage == .strip, let strip, !strip.isEmpty {
+                    thumbs = thumbs.map { $0.alignedInCompactStrip(strip) }
+                }
+                return .init(displayID: displayID, spaces: spaces, thumbnails: thumbs, stage: stage, synthesized: false)
             }
             // Stage 1 fallback: AX tree has no usable thumbnails yet — synthesize a top strip.
-            let synth = synthesizeStrip(displayIndex: UInt32(idx),
-                                        screen: screen(forDisplayID: displayID, fallbackIndex: idx))
-            return .init(displayID: displayID, thumbnails: synth, stage: .strip, synthesized: true)
+            let synth = synthesizeStrip(spaces: spaces, screen: screen)
+            return .init(displayID: displayID, spaces: spaces, thumbnails: synth, stage: .strip, synthesized: true)
         }
         return MCSnapshot(displays: entries)
     }
@@ -106,9 +134,8 @@ final class MissionControlDetector {
         return first.frame.minY < 0 ? .strip : .expanded
     }
 
-    private func synthesizeStrip(displayIndex: UInt32, screen: NSScreen?) -> [SpaceThumbnail] {
-        let spaces = tracker.spaces(for: displayIndex)
-        guard !spaces.isEmpty, let screen else { return [] }
+    private func synthesizeStrip(spaces: [SpaceInfo], screen: NSScreen) -> [SpaceThumbnail] {
+        guard !spaces.isEmpty else { return [] }
         let n = CGFloat(spaces.count)
         let screenW = screen.frame.width
         let stripHeight: CGFloat = 90
@@ -132,9 +159,15 @@ final class MissionControlDetector {
         var hasher = Hasher()
         for d in snapshot.displays {
             hasher.combine(d.displayID)
+            for space in d.spaces {
+                hasher.combine(space.uuid)
+                hasher.combine(space.isActive)
+            }
             hasher.combine(d.synthesized)
+            hasher.combine(d.stage)
             for t in d.thumbnails {
                 hasher.combine(t.axTitle)
+                hasher.combine(t.labelFrame?.integral)
                 let r = t.frame.integral
                 hasher.combine(Int(r.minX))
                 hasher.combine(Int(r.minY))
@@ -151,9 +184,8 @@ final class MissionControlDetector {
         axChildren(dockApp).first { axString($0, "AXIdentifier") == "mc" }
     }
 
-    private func thumbnails(underDisplayNode display: AXUIElement) -> [SpaceThumbnail] {
+    private func thumbnails(in spacesGroup: AXUIElement) -> [SpaceThumbnail] {
         guard
-            let spacesGroup = axChildren(display).first(where: { axString($0, "AXIdentifier") == "mc.spaces" }),
             let spacesList  = axChildren(spacesGroup).first(where: { axString($0, "AXIdentifier") == "mc.spaces.list" })
         else { return [] }
 

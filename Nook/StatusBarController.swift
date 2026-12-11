@@ -2,12 +2,20 @@ import AppKit
 import Combine
 import NookKit
 
+@_silgen_name("CGSMainConnectionID")
+private func CGSMainConnectionID() -> UInt32
+
+@_silgen_name("CGSCopyActiveMenuBarDisplayIdentifier")
+private func CGSCopyActiveMenuBarDisplayIdentifier(_ connection: UInt32) -> CFString?
+
+@MainActor
 final class StatusBarController {
     private let statusItem: NSStatusItem
     private let store: SpaceStore
     private let tracker: any SpaceTrackerProtocol
     private let onShowSettings: () -> Void
     private var cancellables: Set<AnyCancellable> = []
+    private var refreshTask: Task<Void, Never>?
 
     private var nameItem: NSMenuItem!
 
@@ -21,11 +29,21 @@ final class StatusBarController {
 
         buildMenu()
 
-        Task { @MainActor in await self.refresh(spaces: tracker.allSpaces()) }
-
-        tracker.spaceChanges
-            .sink { [weak self] spaces in
-                Task { @MainActor [weak self] in await self?.refresh(spaces: spaces) }
+        // Moving focus between monitors need not change either monitor's Space.
+        let activeDisplay = Timer.publish(every: 0.5, tolerance: 0.1, on: .main, in: .common)
+            .autoconnect()
+            .prepend(Date())
+            .map { _ in CGSCopyActiveMenuBarDisplayIdentifier(CGSMainConnectionID()) as String? }
+            .removeDuplicates()
+        let displayChanges = NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)
+            .map { _ in () }
+        tracker.spaceChanges.map { _ in () }.merge(with: displayChanges).prepend(())
+            .combineLatest(activeDisplay)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _, identifier in
+                guard let self else { return }
+                self.refreshTask?.cancel()
+                self.refreshTask = Task { await self.refresh(identifier: identifier) }
             }
             .store(in: &cancellables)
     }
@@ -50,27 +68,23 @@ final class StatusBarController {
         statusItem.menu = menu
     }
 
-    @MainActor
-    private func refresh(spaces: [SpaceInfo]) async {
-        let mainDisplayID = UInt32(0)
-        let forDisplay = spaces.filter { $0.displayID == mainDisplayID }
-        guard let active = forDisplay.first(where: { $0.isActive }) else { return }
+    private func refresh(identifier: String?) async {
+        let spaces = tracker.allSpaces()
+        let names = await store.allMappings()
+        guard !Task.isCancelled else { return }
+        let name = Self.title(for: identifier, spaces: spaces, names: names)
+        statusItem.button?.title = name ?? "Nook"
+        nameItem.title = name ?? "—"
+    }
 
-        let pairs: [(uuid: String, name: String?)] = await withTaskGroup(of: (String, String?).self) { group in
-            for s in forDisplay {
-                group.addTask { (s.uuid, await self.store.name(for: s.uuid)) }
-            }
-            var result: [(String, String?)] = []
-            for await pair in group { result.append(pair) }
-            return result.sorted { a, b in
-                (forDisplay.firstIndex(where: { $0.uuid == a.0 }) ?? 0) <
-                (forDisplay.firstIndex(where: { $0.uuid == b.0 }) ?? 0)
-            }
+    static func title(for identifier: String?, spaces: [SpaceInfo], names: [String: String]) -> String? {
+        // With shared Spaces, WindowServer can expose a single list for all screens.
+        let singleDisplay = Set(spaces.map(\.displayID)).count == 1
+        let matching = singleDisplay ? spaces : spaces.filter {
+            identifier != nil && $0.displayIdentifier == identifier
         }
-
-        let name = indexedDisplayName(for: active.uuid, in: pairs)
-        statusItem.button?.title = name
-        nameItem.title = name
+        guard let active = matching.first(where: \.isActive) else { return nil }
+        return indexedDisplayName(for: active.uuid, in: matching.map { ($0.uuid, names[$0.uuid]) })
     }
 
     @objc private func openSettings() {

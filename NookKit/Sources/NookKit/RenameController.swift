@@ -3,6 +3,7 @@ import AppKit
 public final class RenameController {
     private let store: any SpaceStoreProtocol
     private var coordinator: RenameCoordinator?
+    public var didCommit: (@MainActor () -> Void)?
 
     public init(store: any SpaceStoreProtocol) {
         self.store = store
@@ -14,11 +15,18 @@ public final class RenameController {
         } else {
             await store.setName(name, for: uuid)
         }
+        await didCommit?()
     }
 
     public func cancel() {}
 
-    public func present(for uuid: String, over frame: NSRect, in window: NSWindow) {
+    public func dismissEditor(in window: NSWindow) {
+        if coordinator?.textField?.window === window {
+            coordinator?.dismiss()
+        }
+    }
+
+    public func present(for uuid: String, over frame: NSRect, in window: NSWindow, initialName: String? = nil) {
         coordinator?.dismiss()
 
         let textField = NSTextField(frame: frame)
@@ -31,14 +39,18 @@ public final class RenameController {
         textField.delegate = coord
         self.coordinator = coord
 
-        Task { @MainActor [weak textField] in
-            let existing = await store.name(for: uuid) ?? ""
-            textField?.stringValue = existing
-            textField?.selectText(nil)
-        }
-
         window.contentView?.addSubview(textField)
-        window.makeFirstResponder(textField)
+        if let initialName {
+            textField.stringValue = initialName
+            textField.selectText(nil)
+        } else {
+            Task { @MainActor [weak textField] in
+                let existing = await store.name(for: uuid) ?? ""
+                guard let textField, textField.superview != nil else { return }
+                textField.stringValue = existing
+                textField.selectText(nil)
+            }
+        }
     }
 
     fileprivate func release(_ c: RenameCoordinator) {

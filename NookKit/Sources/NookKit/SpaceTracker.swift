@@ -16,12 +16,14 @@ public struct SpaceInfo: Equatable {
     public let displayID: UInt32
     public let isActive: Bool
     public let isFullScreen: Bool
+    public let displayIdentifier: String?
 
-    public init(uuid: String, displayID: UInt32, isActive: Bool, isFullScreen: Bool = false) {
+    public init(uuid: String, displayID: UInt32, isActive: Bool, isFullScreen: Bool = false, displayIdentifier: String? = nil) {
         self.uuid = uuid
         self.displayID = displayID
         self.isActive = isActive
         self.isFullScreen = isFullScreen
+        self.displayIdentifier = displayIdentifier
     }
 }
 
@@ -75,7 +77,8 @@ public final class CGSSpaceTracker: SpaceTrackerProtocol {
             for space in spaceList {
                 guard let uuid = space["uuid"] as? String else { continue }
                 let isFullScreen = (space["type"] as? Int) == 1
-                result.append(SpaceInfo(uuid: uuid, displayID: displayID, isActive: uuid == activeUUID, isFullScreen: isFullScreen))
+                result.append(SpaceInfo(uuid: uuid, displayID: displayID, isActive: uuid == activeUUID, isFullScreen: isFullScreen,
+                                        displayIdentifier: display["Display Identifier"] as? String))
             }
         }
         return result

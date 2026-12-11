@@ -16,7 +16,7 @@ final class NotchContentModel: ObservableObject {
     private let tracker: any SpaceTrackerProtocol
     private var cancellables: Set<AnyCancellable> = []
 
-    // Built-in display has CGS display index 0 (matches StatusBarController).
+    // The notch uses the first managed display.
     private static let mainDisplayID: UInt32 = 0
 
     init(store: SpaceStore, tracker: any SpaceTrackerProtocol) {

@@ -6,7 +6,8 @@ import NookKit
 final class MissionControlLabelController {
     private let detector: MissionControlDetector
     private let store: SpaceStore
-    private let tracker: any SpaceTrackerProtocol
+    private(set) var headings: [UInt32: ActiveSpaceHeading] = [:]
+    private let resolveScreen: (UInt32, Int) -> NSScreen?
     private let renameController: RenameController
 
     // One overlay window per CGDirectDisplayID
@@ -15,11 +16,19 @@ final class MissionControlLabelController {
     // Cached on each MC open so per-snapshot updates stay synchronous (10 Hz).
     private var mappings: [String: String] = [:]
 
-    init(store: SpaceStore, tracker: any SpaceTrackerProtocol, renameController: RenameController) {
+    convenience init(store: SpaceStore, tracker: any SpaceTrackerProtocol, renameController: RenameController) {
+        let detector = MissionControlDetector(tracker: tracker)
+        self.init(store: store, detector: detector, renameController: renameController)
+        detector.startPolling()
+    }
+
+    init(store: SpaceStore, detector: MissionControlDetector, renameController: RenameController,
+         resolveScreen: @escaping (UInt32, Int) -> NSScreen? = screen(forDisplayID:fallbackIndex:)) {
         self.store = store
-        self.tracker = tracker
         self.renameController = renameController
-        self.detector = MissionControlDetector(tracker: tracker)
+        self.detector = detector
+        self.resolveScreen = resolveScreen
+        renameController.didCommit = { [weak self] in self?.refreshMappings() }
 
         refreshMappings()  // warm cache so labels show custom names on first frame
 
@@ -51,9 +60,14 @@ final class MissionControlLabelController {
     }
 
     private func apply(snapshot: MCSnapshot) {
+        let displays = Set(snapshot.displays.map(\.displayID))
+        for id in overlays.keys.filter({ !displays.contains($0) }) {
+            overlays.removeValue(forKey: id)?.close()
+            headings.removeValue(forKey: id)?.close()
+        }
         for (idx, entry) in snapshot.displays.enumerated() {
-            guard let scr = screen(forDisplayID: entry.displayID, fallbackIndex: idx) else { continue }
-            let specs = labelSpecs(for: entry, displayIndex: idx)
+            guard let scr = resolveScreen(entry.displayID, idx) else { continue }
+            let specs = labelSpecs(for: entry)
 
             if let existing = overlays[entry.displayID] {
                 existing.update(labels: specs, screen: scr, stage: entry.stage)
@@ -64,11 +78,23 @@ final class MissionControlLabelController {
                 overlays[entry.displayID] = wc
                 wc.showWindow(nil)
             }
+            if let index = entry.spaces.firstIndex(where: \.isActive) {
+                let uuid = entry.spaces[index].uuid
+                var title = indexedDisplayName(for: uuid, in: entry.spaces.map { ($0.uuid, mappings[$0.uuid]) })
+                if mappings[uuid] == nil, entry.thumbnails.indices.contains(index) {
+                    title = entry.thumbnails[index].axTitle
+                }
+                let heading = headings[entry.displayID] ?? ActiveSpaceHeading(renameController: renameController)
+                headings[entry.displayID] = heading
+                heading.show(uuid: uuid, title: title, savedName: mappings[uuid], on: scr)
+            } else {
+                headings.removeValue(forKey: entry.displayID)?.close()
+            }
         }
     }
 
-    private func labelSpecs(for entry: MCSnapshot.DisplayEntry, displayIndex: Int) -> [LabelSpec] {
-        let displaySpaces = tracker.spaces(for: UInt32(displayIndex))
+    private func labelSpecs(for entry: MCSnapshot.DisplayEntry) -> [LabelSpec] {
+        let displaySpaces = entry.spaces
         return entry.thumbnails.enumerated().map { i, thumb in
             let uuid = i < displaySpaces.count ? displaySpaces[i].uuid : nil
             let text = uuid.flatMap { mappings[$0] } ?? thumb.axTitle
@@ -77,6 +103,8 @@ final class MissionControlLabelController {
     }
 
     private func hideLabels() {
+        headings.values.forEach { $0.close() }
+        headings.removeAll()
         overlays.values.forEach { $0.close() }
         overlays.removeAll()
         mappings = [:]
@@ -107,7 +135,7 @@ fileprivate final class MCOverlayWindowController: NSWindowController {
 
     init(screen: NSScreen, labels: [LabelSpec], stage: MCSnapshot.Stage, onRename: @escaping RenameCallback) {
         let win = NSWindow(
-            contentRect: screen.frame,
+            contentRect: CGRect(origin: .zero, size: screen.frame.size),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false,
@@ -119,7 +147,7 @@ fileprivate final class MCOverlayWindowController: NSWindowController {
         win.ignoresMouseEvents = false  // custom hitTest in content view gates this
         win.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
 
-        self.contentLayer = MCOverlayContentView(frame: screen.frame)
+        self.contentLayer = MCOverlayContentView(frame: CGRect(origin: .zero, size: screen.frame.size))
         win.contentView = contentLayer
         self.onRename = onRename
         super.init(window: win)
@@ -130,6 +158,7 @@ fileprivate final class MCOverlayWindowController: NSWindowController {
     required init?(coder: NSCoder) { nil }
 
     func update(labels: [LabelSpec], screen: NSScreen, stage: MCSnapshot.Stage) {
+        if window?.frame != screen.frame { window?.setFrame(screen.frame, display: false) }
         contentLayer.hitTestRects.removeAll(keepingCapacity: true)
 
         // Reuse views when count matches (the common case for stage 1 ↔ stage 2 transitions).
@@ -142,6 +171,7 @@ fileprivate final class MCOverlayWindowController: NSWindowController {
             }
         }
 
+        let centers = labels.map { ($0.axLabelFrame ?? $0.axFrame).midX }
         for (i, spec) in labels.enumerated() {
             let view = labelViews[i]
             let frame: NSRect
@@ -154,20 +184,25 @@ fileprivate final class MCOverlayWindowController: NSWindowController {
                 let localRect = axToWindow(spec.axFrame, screenHeight: screen.frame.height)
                 frame = labelRect(for: localRect, stage: stage, screen: screen)
             }
-            view.frame = frame
+            // Each name can grow up to the midpoint between adjacent desktops.
+            var available = 2 * min(frame.midX, screen.frame.width - frame.midX)
+            for neighbor in [i - 1, i + 1] where centers.indices.contains(neighbor) {
+                available = min(available, abs(centers[neighbor] - frame.midX) - 2)
+            }
+            let preferred = max(frame.width, SpaceLabelView.preferredWidth(for: spec.text))
+            let width = max(0, min(preferred, available))
+            view.frame = frame.insetBy(dx: (frame.width - width) / 2, dy: 0)
             view.setText(spec.text)
             view.onContextClick = { [weak self, weak view] in
                 guard let self, let view, let uuid = spec.uuid, let win = self.window else { return }
                 self.onRename(uuid, view.frame, win)
             }
-            contentLayer.hitTestRects.append(frame)
+            contentLayer.hitTestRects.append(view.frame)
         }
     }
 }
 
 // Converts an AX display-local Quartz rect (y=0 top) to an AppKit window-local rect (y=0 bottom).
-// The overlay window frame equals screen.frame, so x needs no offset for the primary screen;
-// for secondary screens the AX coordinates are also display-local so x starts at 0.
 private func axToWindow(_ axRect: CGRect, screenHeight: CGFloat) -> CGRect {
     CGRect(x: axRect.minX, y: screenHeight - axRect.maxY, width: axRect.width, height: axRect.height)
 }
@@ -175,15 +210,13 @@ private func axToWindow(_ axRect: CGRect, screenHeight: CGFloat) -> CGRect {
 // In stage 2 (expanded thumbnails) the AX button frame is in display-local screen
 // coords and we can position the label flush under it. In stage 1 (the trackpad-swipe
 // strip) AX reports button frames in a coord space that's offset above the visible
-// display — converting via screenHeight puts the label off-screen. Pin those to the
-// menubar-relative position macOS actually renders the native "Desktop N" labels at.
+// display. When the Dock omits the bar geometry, center the label in a 40-point strip.
 private func labelRect(for thumbnailWindow: CGRect, stage: MCSnapshot.Stage, screen: NSScreen) -> CGRect {
     let h: CGFloat = 22
     if stage == .strip {
-        let menubarH = max(screen.frame.maxY - screen.visibleFrame.maxY, 24)
         let w: CGFloat = max(thumbnailWindow.width, 60)
         let x = thumbnailWindow.midX - w / 2
-        let y = screen.frame.height - menubarH - h - 8
+        let y = screen.frame.height - 20 - h / 2
         return CGRect(x: x, y: y, width: w, height: h)
     }
     let w: CGFloat = thumbnailWindow.width
@@ -210,6 +243,14 @@ fileprivate final class MCOverlayContentView: NSView {
 // MARK: - SpaceLabelView
 
 fileprivate final class SpaceLabelView: NSView {
+    private static let labelFont = NSFont.systemFont(ofSize: 18, weight: .medium)
+
+    static func preferredWidth(for name: String) -> CGFloat {
+        let prefix = name.prefix(8)
+        let sample = String(prefix) + String(repeating: "0", count: 8 - prefix.count)
+        let width = (sample as NSString).size(withAttributes: [.font: labelFont]).width
+        return ceil(width) + 8
+    }
     var onContextClick: (() -> Void)?
     private let textField = NSTextField(labelWithString: "")
     private let backdrop = NSVisualEffectView()
@@ -228,7 +269,7 @@ fileprivate final class SpaceLabelView: NSView {
         backdrop.autoresizingMask = [.width, .height]
         addSubview(backdrop)
 
-        textField.font          = .systemFont(ofSize: 12, weight: .medium)
+        textField.font          = Self.labelFont
         textField.textColor     = .white
         textField.drawsBackground = false
         textField.isBezeled     = false
@@ -236,8 +277,14 @@ fileprivate final class SpaceLabelView: NSView {
         textField.isSelectable  = false
         textField.alignment     = .center
         textField.lineBreakMode = .byTruncatingTail
-        textField.autoresizingMask = [.width, .height]
+        textField.maximumNumberOfLines = 1
+        textField.translatesAutoresizingMaskIntoConstraints = false
         addSubview(textField)
+        NSLayoutConstraint.activate([
+            textField.leadingAnchor.constraint(equalTo: leadingAnchor),
+            textField.trailingAnchor.constraint(equalTo: trailingAnchor),
+            textField.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
     }
 
     required init?(coder: NSCoder) { nil }
@@ -245,7 +292,6 @@ fileprivate final class SpaceLabelView: NSView {
     override var frame: NSRect {
         didSet {
             backdrop.frame = bounds
-            textField.frame = bounds
         }
     }
 
