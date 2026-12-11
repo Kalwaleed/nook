@@ -253,7 +253,7 @@ fileprivate final class SpaceLabelView: NSView {
         backdrop.autoresizingMask = [.width, .height]
         addSubview(backdrop)
 
-        textField.font          = .systemFont(ofSize: 12, weight: .medium)
+        textField.font          = .systemFont(ofSize: 18, weight: .medium)
         textField.textColor     = .white
         textField.drawsBackground = false
         textField.isBezeled     = false
@@ -261,8 +261,14 @@ fileprivate final class SpaceLabelView: NSView {
         textField.isSelectable  = false
         textField.alignment     = .center
         textField.lineBreakMode = .byTruncatingTail
-        textField.autoresizingMask = [.width, .height]
+        textField.maximumNumberOfLines = 1
+        textField.translatesAutoresizingMaskIntoConstraints = false
         addSubview(textField)
+        NSLayoutConstraint.activate([
+            textField.leadingAnchor.constraint(equalTo: leadingAnchor),
+            textField.trailingAnchor.constraint(equalTo: trailingAnchor),
+            textField.centerYAnchor.constraint(equalTo: centerYAnchor)
+        ])
     }
 
     required init?(coder: NSCoder) { nil }
@@ -270,7 +276,6 @@ fileprivate final class SpaceLabelView: NSView {
     override var frame: NSRect {
         didSet {
             backdrop.frame = bounds
-            textField.frame = bounds
         }
     }
 

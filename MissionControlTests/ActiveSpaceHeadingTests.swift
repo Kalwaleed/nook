@@ -48,7 +48,17 @@ final class ActiveSpaceHeadingTests: XCTestCase {
             $0.contentView.map { String(describing: type(of: $0)) == "MCOverlayContentView" } == true
         }
         XCTAssertFalse(overlays.isEmpty)
-        for window in overlays { XCTAssertEqual(window.frame, screen.frame) }
+        for window in overlays {
+            XCTAssertEqual(window.frame, screen.frame)
+            let content = try XCTUnwrap(window.contentView)
+            content.layoutSubtreeIfNeeded()
+            let box = try XCTUnwrap(content.subviews.first)
+            let text = try XCTUnwrap(box.subviews.compactMap { $0 as? NSTextField }.first)
+            XCTAssertEqual(text.font?.pointSize, 18)
+            XCTAssertEqual(text.alignment, .center)
+            XCTAssertEqual(text.frame.midX, box.bounds.midX, accuracy: 0.5)
+            XCTAssertEqual(text.frame.midY, box.bounds.midY, accuracy: 0.5)
+        }
     }
 
     @MainActor
